@@ -21,6 +21,24 @@ evidence-based explanations. The number of available questions in built-in
 mode depends on its prepared queries and calculations. The chat identifies
 the active mode. [Runtime prompts](prompts.md)
 
+### Run the Copilot with Ollama
+
+Install and open [Ollama](https://ollama.com/download), then run these commands
+from the project directory with your Python environment active.
+
+```sh
+ollama pull qwen2.5:3b
+OLLAMA_MODEL=qwen2.5:3b python -m streamlit run app.py
+```
+
+The Copilot shows **Ollama** when `OLLAMA_MODEL` is set. The local server's
+address is `http://127.0.0.1:11434/v1` and local models run without an API key.
+If the model cannot answer, the Copilot uses the built-in analytics.
+
+A hosted dashboard needs an Ollama endpoint reachable from the Streamlit
+server. Set `OLLAMA_MODEL`, `OLLAMA_BASE_URL` (ending in `/v1`), and
+`OLLAMA_API_KEY` if required, in the server environment or Streamlit Secrets.
+
 ## Chat storage
 
 Conversations are stored in SQLite at `.copilot/chats.sqlite3` by default.

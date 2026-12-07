@@ -1,7 +1,7 @@
 """Financial Copilot for the Lab 1 ERP dashboard (Week 10).
 
 Use the bundled analytics locally, or enable model-based planning and
-explanations with a server-side OpenAI credential.
+explanations with Ollama or OpenAI.
 """
 
 from __future__ import annotations
@@ -125,25 +125,34 @@ def _money(value: Any) -> str:
     return f"{float(value):,.2f}"
 
 
-def _openai_completion(messages, api_key, model, *, json_mode=False):
+def _chat_completion(messages, api_key, model, *, ollama_url=None, json_mode=False):
+    provider = "Ollama" if ollama_url else "OpenAI"
     try:
         from openai import OpenAI, OpenAIError
     except ImportError as exc:
-        raise RuntimeError("OpenAI mode requires the openai package.") from exc
-    api_key = api_key or os.environ.get("OPENAI_API_KEY")
+        raise RuntimeError("Model mode requires the openai package.") from exc
+    if ollama_url:
+        # The SDK requires a value even for a local Ollama server.
+        api_key = api_key or "ollama"
+        options = {"max_tokens": 700}
+    else:
+        api_key = api_key or os.environ.get("OPENAI_API_KEY")
+        options = {"max_completion_tokens": 700}
     if not api_key:
-        raise RuntimeError("OpenAI is unavailable on the server.")
-    options = {"response_format": {"type": "json_object"}} if json_mode else {}
+        raise RuntimeError(f"{provider} is unavailable on the server.")
+    if json_mode:
+        options["response_format"] = {"type": "json_object"}
     try:
-        with OpenAI(api_key=api_key, timeout=20, max_retries=0) as client:
+        with OpenAI(api_key=api_key, base_url=ollama_url,
+                    timeout=60 if ollama_url else 20, max_retries=0) as client:
             response = client.chat.completions.create(
-                model=model, temperature=0, max_completion_tokens=700, messages=messages, **options,
+                model=model, temperature=0, messages=messages, **options,
             )
     except OpenAIError as exc:
-        raise RuntimeError("OpenAI could not complete this request. Try again.") from exc
+        raise RuntimeError(f"{provider} could not complete this request. Try again.") from exc
     text = response.choices[0].message.content if response.choices else None
     if not text or not text.strip():
-        raise RuntimeError("OpenAI returned an empty response.")
+        raise RuntimeError(f"{provider} returned an empty response.")
     return text.strip()
 
 
@@ -495,7 +504,7 @@ class FinancialCopilot:
 
         return QueryPlan("unknown", "")
 
-    def _model_sql(self, sql, start, end):
+    def _model_sql(self, sql, start, end, provider):
         # Give the model only the selected report, regardless of filters in its SQL.
         with closing(sqlite3.connect(":memory:")) as scoped:
             self.connection.backup(scoped)
@@ -515,19 +524,20 @@ class FinancialCopilot:
             answer = f"The query returned {len(data):,} rows. The table shows up to 50 rows."
         if data.attrs.get("truncated"):
             answer += f" Results reached the {MAX_ROWS}-row query limit."
-        return CopilotAnswer("custom_sql", answer, sql, data, {"note": "SQL planned by OpenAI."})
+        return CopilotAnswer("custom_sql", answer, sql, data, {"note": f"SQL planned by {provider}."})
 
-    def _ask_model(self, question, start, end, history, api_key, model):
+    def _ask_model(self, question, start, end, history, api_key, model, ollama_url):
+        provider = "Ollama" if ollama_url else "OpenAI"
         schema = ERP_SCHEMA if self.use_demo_erp else SALES_SCHEMA
         prompt = _prompt("5. Question routing and SQL").replace("{{schema}}", schema)
         context = {
             "report_start": start, "report_end": end, "latest_payment": self.snapshot_date,
             "recent_questions": list(history)[-4:], "question": question,
         }
-        raw = _openai_completion([
+        raw = _chat_completion([
             {"role": "system", "content": prompt},
             {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
-        ], api_key, model, json_mode=True)
+        ], api_key, model, ollama_url=ollama_url, json_mode=True)
         decision = json.loads(raw)
         if not isinstance(decision, dict) or not isinstance(action := decision.get("action"), str):
             raise ValueError("The model did not choose a data tool.")
@@ -535,7 +545,7 @@ class FinancialCopilot:
             sql = decision.get("sql")
             if not isinstance(sql, str):
                 raise ValueError("The model did not return SQL.")
-            return self._model_sql(sql, start, end)
+            return self._model_sql(sql, start, end, provider)
         if action == "clarify":
             message = decision.get("message")
             if not isinstance(message, str) or not message.strip() or len(message) > 400:
@@ -550,21 +560,23 @@ class FinancialCopilot:
         evidence = result.details.get("evidence")
         if heading and evidence:
             try:
-                result.answer = _openai_completion(
+                result.answer = _chat_completion(
                     _explanation_messages(heading, question, evidence), api_key, model,
+                    ollama_url=ollama_url,
                 )
             except RuntimeError:
                 result.details["note"] = "Showing the calculated result. The model explanation was unavailable."
                 return result
-            result.details["note"] = "OpenAI explained the calculated evidence."
+            result.details["note"] = f"{provider} explained the calculated evidence."
         else:
-            result.details["note"] = "OpenAI selected the analysis. Calculations ran locally."
+            result.details["note"] = f"{provider} selected the analysis. Calculations ran locally."
         return result
 
     def ask(
         self, question: str, *, start_date: str | date | None = None,
         end_date: str | date | None = None, use_llm: bool = False,
         api_key: str | None = None, model: str = "gpt-4.1-mini", history=(),
+        ollama_url: str | None = None,
     ) -> CopilotAnswer:
         """Answer ERP questions with traceable SQL and measured calculations."""
         if not question.strip():
@@ -587,7 +599,7 @@ class FinancialCopilot:
             end = min(end, last) if end else last
         if use_llm:
             try:
-                answer = self._ask_model(question, start, end, history, api_key, model)
+                answer = self._ask_model(question, start, end, history, api_key, model, ollama_url)
                 if answer is not None:
                     return answer
             except (ValueError, RuntimeError, sqlite3.Error):

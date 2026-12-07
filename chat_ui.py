@@ -43,14 +43,14 @@ def _browser_owner():
     return sha256(token.encode()).hexdigest()
 
 
-def _server_key():
-    key = os.environ.get("OPENAI_API_KEY")
-    if not key:
+def _server_setting(name):
+    value = os.environ.get(name)
+    if not value:
         try:
-            key = st.secrets.get("OPENAI_API_KEY")
+            value = st.secrets.get(name)
         except StreamlitSecretNotFoundError:
             return None
-    return key.strip() if isinstance(key, str) else None
+    return value.strip() if isinstance(value, str) else None
 
 
 def _select_chat(chat_id):
@@ -125,12 +125,24 @@ def render_chat_panel(copilot, *, start_date=None, end_date=None, source="demo")
                 icon=":material/download:",
             )
 
-    api_key = _server_key()
+    if model := _server_setting("OLLAMA_MODEL"):
+        mode = "Ollama"
+        model_options = {
+            "use_llm": True,
+            "model": model,
+            "ollama_url": _server_setting("OLLAMA_BASE_URL") or "http://127.0.0.1:11434/v1",
+            "api_key": _server_setting("OLLAMA_API_KEY"),
+        }
+    elif api_key := _server_setting("OPENAI_API_KEY"):
+        mode = "OpenAI"
+        model_options = {"use_llm": True, "api_key": api_key}
+    else:
+        mode = "Built-in analytics"
+        model_options = {}
     period = f"{start_date or copilot.sales.sale_date.min().date()} to {end_date or copilot.last_sales_date}"
-    mode = "OpenAI" if api_key else "Built-in analytics"
     st.caption(f"{source_label} · {period} · {mode}")
-    if api_key:
-        st.caption("OpenAI processes your question and selected evidence for explanations.")
+    if model_options:
+        st.caption(f"{mode} processes your question and selected evidence for explanations.")
 
     prompt_buttons = [
         ("Which customer generated the highest revenue?", ":material/leaderboard:"),
@@ -162,8 +174,8 @@ def render_chat_panel(copilot, *, start_date=None, end_date=None, source="demo")
     with st.spinner("Checking the report…"):
         try:
             result = copilot.ask(question, start_date=start_date, end_date=end_date,
-                                 use_llm=bool(api_key), api_key=api_key,
-                                 history=[turn["question"] for turn in turns[-4:]])
+                                 history=[turn["question"] for turn in turns[-4:]],
+                                 **model_options)
             _select_chat(store.save_turn(active_chat, question, result, period))
         except (OSError, ValueError, RuntimeError, sqlite3.Error):
             st.error("The Copilot could not complete and save this answer. Please try again.")
